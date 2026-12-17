@@ -39,7 +39,7 @@ export function mountQuota(host, root, currentLocale) {
         if (list.length > 1) group.append(element('strong', '', copy.quotaAccount(integer(index + 1))))
         group.append(element('p', 'muted', copy.quotaChecked(full(account.fetchedAt))))
         for (const { label, durationMs, remaining, resetsAt } of account.limits) {
-          const name = Number.isFinite(durationMs) && durationMs > 0 && !label?.includes('(') ? duration(durationMs, lang) : label
+          const name = Number.isFinite(durationMs) && durationMs > 0 && !label?.includes('(') ? duration(durationMs, lang) : label ?? copy.unknown
           const row = element('div', 'quota-window')
           row.append(element('span', '', name))
           if (remaining === null) row.append(element('span', 'muted', copy.unknown))

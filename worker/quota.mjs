@@ -11,20 +11,31 @@ export function parseQuota(stdout) {
   if (!Array.isArray(reports) || (partial && !reports.length)) throw Error('Usage limits unavailable')
   const accounts = reports.map(({ provider, fetchedAt, limits, resetCredits }) => {
     if (!validProvider(provider) || !validDate(fetchedAt) || !Array.isArray(limits) || !limits.length) throw Error('Invalid usage report')
-    return {
+    // Orca's plugin bridge rejects undefined, even inside otherwise plain objects.
+    const account = {
       provider,
       fetchedAt,
       limits: limits.map(({ label, window, amount }) => {
         const remaining = amount?.remainingFraction
         if (remaining != null && (!Number.isFinite(remaining) || remaining < 0 || remaining > 1)) throw Error('Invalid usage window')
-        return { label, durationMs: window?.durationMs, resetsAt: validDate(window?.resetsAt) ? window.resetsAt : null, remaining: remaining ?? null }
-      }),
-      credits: resetCredits && {
-        count: resetCredits.availableCount,
-        expirations: (resetCredits.credits ?? []).filter(credit => !credit.status || credit.status === 'available')
+        const durationMs = window?.durationMs
+        return {
+          label: typeof label === 'string' ? label : null,
+          durationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : null,
+          resetsAt: validDate(window?.resetsAt) ? window.resetsAt : null,
+          remaining: remaining ?? null
+        }
+      })
+    }
+    if (resetCredits) {
+      account.credits = {
+        count: Number.isSafeInteger(resetCredits.availableCount) && resetCredits.availableCount >= 0 ? resetCredits.availableCount : 0,
+        expirations: (Array.isArray(resetCredits.credits) ? resetCredits.credits : [])
+          .filter(credit => !credit.status || credit.status === 'available')
           .map(credit => Date.parse(credit.expiresAt)).filter(Number.isFinite).sort((a, b) => a - b)
       }
     }
+    return account
   })
   return { accounts, partial }
 }

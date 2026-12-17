@@ -46,10 +46,13 @@ test('reports from every provider are kept in order, including OpenCode Go windo
   assert.equal(result.partial, false)
   assert.deepEqual(result.accounts.map(account => account.provider), ['openai-codex', 'opencode-go'])
   assert.deepEqual(result.accounts[1].limits.map(limit => limit.remaining), [0.82, 0.93, 0.97])
-  assert.deepEqual(result.accounts[1].limits.map(limit => limit.durationMs), [18000000, 604800000, undefined])
+  assert.deepEqual(result.accounts[1].limits.map(limit => limit.durationMs), [18000000, 604800000, null])
   assert.equal(result.accounts[1].limits[2].resetsAt, 1_800_000_004_000)
   assert.equal(result.accounts[1].credits, undefined)
+  assert.equal(Object.hasOwn(result.accounts[1], 'credits'), false)
   assert.doesNotMatch(JSON.stringify(result), /private@example\.org|private\.example/)
+  // Orca rejects handler results containing undefined values, so JSON round-tripping must be lossless.
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), result)
 })
 
 test('a report without a provider is rejected instead of being rendered unlabelled', () => {
