@@ -48,6 +48,8 @@ select { width: 100%; text-overflow: ellipsis }
 .panel { background: var(--orca-card); color: var(--orca-card-foreground); border: 1px solid var(--orca-border); border-radius: 3px; min-width: 0; padding: 10px }
 .quota { margin-bottom: 12px }
 .quota h2 + p, .quota-account { margin-top: 4px }
+.quota-provider > strong { display: block }
+.quota-provider + .quota-provider { border-top: 1px solid var(--orca-border); margin-top: 10px; padding-top: 10px }
 .quota-account + .quota-account { border-top: 1px solid var(--orca-border); margin-top: 8px; padding-top: 8px }
 .quota-window { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-block: 4px }
 .quota-window meter { inline-size: min(9rem, 40%); block-size: 10px }
