@@ -1,7 +1,23 @@
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { History } from './history.mjs'
 import { readQuota } from './quota.mjs'
+
+function opencodeSource(settings) {
+  const configured = typeof settings.opencodeDirectory === 'string' && settings.opencodeDirectory.trim()
+  if (configured) {
+    if (!isAbsolute(configured)) throw Error('Session folders must use absolute paths.')
+    return { agent: 'opencode', kind: 'opencode', path: resolve(configured) }
+  }
+  const data = resolve(process.env.XDG_DATA_HOME?.trim() || join(homedir(), '.local', 'share'), 'opencode')
+  const database = process.env.OPENCODE_DB?.trim()
+  if (database) {
+    if (database === ':memory:') return null
+    const path = isAbsolute(database) ? resolve(database) : resolve(data, database)
+    return { agent: 'opencode', kind: 'opencode', path: dirname(path), database: path }
+  }
+  return { agent: 'opencode', kind: 'opencode', path: data }
+}
 
 let history
 let subscription
@@ -19,6 +35,8 @@ export default function activate(orca) {
       return { agent, path: resolve(path) }
     })
     if (roots[0].path.toLowerCase() === roots[1].path.toLowerCase()) throw Error('OMP and Pi session folders must be different.')
+    const opencode = opencodeSource(settings)
+    if (opencode) roots.push(opencode)
     const key = JSON.stringify(roots)
     const job = update.then(async () => {
       if (key !== rootsKey) {

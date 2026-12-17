@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { watch } from 'node:fs'
 import { lstat, readdir } from 'node:fs/promises'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { aggregate } from './aggregate.mjs'
 import { readJournal } from './journal.mjs'
+import { syncOpencode } from './opencode.mjs'
 
 function errCode(error) { return error?.code ?? 'unknown' }
 function absent(error) { return ['ENOENT', 'ENOTDIR'].includes(errCode(error)) }
@@ -22,7 +23,8 @@ async function* journals(root, errors) {
 export class History extends EventEmitter {
   constructor(roots) {
     super()
-    this.sources = roots.map(({ agent, path }) => ({ agent, path: resolve(path), files: new Map(), errors: new Set(),
+    this.sources = roots.map(({ agent, path, kind = 'journals', database }) => ({ agent, kind, database, path: resolve(path),
+      files: new Map(), errors: new Set(), store: kind === 'opencode' ? new Map() : undefined,
       watcher: null, watching: null, watchFailed: false, full: true, pending: new Set() }))
     this.queue = Promise.resolve()
     this.closed = false
@@ -52,9 +54,24 @@ export class History extends EventEmitter {
       source.watching = path
       source.watchFailed = false
       try {
-        const watcher = watch(path, { recursive: present, persistent: false }, (event, filename) => {
+        const watcher = watch(path, { recursive: present && source.kind !== 'opencode', persistent: false }, (event, filename) => {
           if (source.watcher !== watcher || this.closed) return
           const changed = typeof filename === 'string' && resolve(path, filename)
+          if (source.kind === 'opencode') {
+            if (present) {
+              const name = typeof filename === 'string' ? basename(filename).toLowerCase() : ''
+              const target = source.database ? basename(source.database).toLowerCase() : null
+              const match = target
+                ? name === target || name === `${target}-wal` || name === `${target}-shm` || name === `${target}-journal`
+                : /^opencode(?:-[a-z0-9_.-]+)?\.db(?:-(?:wal|shm|journal))?$/.test(name)
+              if (filename && !match) return
+              source.full = true
+            } else if (!changed || relative(changed, source.path).split(sep)[0] !== '..') {
+              source.full = true
+            } else return
+            this.schedule()
+            return
+          }
           if (changed && present && event === 'change' && source.files.has(changed)) {
             source.pending.add(changed)
           } else if (!changed || present || relative(changed, source.path).split(sep)[0] !== '..') {
@@ -102,6 +119,12 @@ export class History extends EventEmitter {
         const pending = source.pending
         source.full = false
         source.pending = new Set()
+        if (source.kind === 'opencode') {
+          const present = await this.ensureWatch(source)
+          if (!present) { source.files.clear(); source.errors.clear(); source.store.clear(); continue }
+          await syncOpencode(source, force)
+          continue
+        }
         if (!full && !pending.size) continue
         if (!full) {
           for (const path of pending) await this.syncPath(source, path)
@@ -144,7 +167,10 @@ export class History extends EventEmitter {
     this.closed = true
     clearTimeout(this.timer)
     await this.queue
-    for (const source of this.sources) source.watcher?.close()
+    for (const source of this.sources) {
+      source.watcher?.close()
+      source.store?.clear()
+    }
     this.removeAllListeners()
   }
 }
