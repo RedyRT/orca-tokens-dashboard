@@ -20,31 +20,34 @@
 * { box-sizing: border-box }
 body { margin: 0 }
 button, select, input { font: inherit }
-button, select { color: var(--orca-foreground); background: var(--orca-background); border: 1px solid var(--orca-input); border-radius: 4px; min-height: 32px; padding: 4px 8px }
+button, select, .menu-trigger { color: var(--orca-foreground); background: var(--orca-background); border: 1px solid var(--orca-input); border-radius: 4px; min-height: 32px; padding: 4px 8px }
 button { cursor: pointer }
-button:hover, button[aria-pressed="true"], select:hover { background: var(--orca-accent); color: var(--orca-accent-foreground) }
+button:hover, button[aria-pressed="true"], select:hover, .menu-trigger:hover, .menu[open] > summary { background: var(--orca-accent); color: var(--orca-accent-foreground) }
 button[aria-pressed="true"] { border-color: var(--orca-ring) }
 button:disabled, select:disabled { opacity: .56; cursor: default }
 :focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 2px }
 [hidden] { display: none !important }
 ::selection { background: var(--orca-primary); color: var(--orca-primary-foreground) }
 .dashboard { padding: 12px; max-width: 1600px; margin-inline: auto }
-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px }
+header, .chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px }
+header { margin-bottom: 10px }
 h1, h2, p { margin: 0 }
 h1 { font-size: 18px; font-weight: 650 }
 h2 { font-size: 12px; font-weight: 600; overflow-wrap: anywhere }
-.subtitle, .range, .muted, label > span, .axis, .coverage { color: var(--orca-muted-foreground) }
-.actions, #periods { display: flex; flex-wrap: wrap; align-items: end; gap: 4px }
-.actions { gap: 8px }
-.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-bottom: 8px }
+.range, .muted, label > span, .axis, .coverage { color: var(--orca-muted-foreground) }
+.actions, #periods, .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px }
+.actions { margin-inline-start: auto }
+.toolbar { justify-content: space-between; margin-bottom: 5px }
+.menu { position: relative; margin-inline-start: auto }
+.menu-trigger { line-height: 22px; white-space: nowrap }
+.menu-fields { position: absolute; z-index: 1; inset-inline-end: 0; inset-block-start: calc(100% + 4px); display: grid; gap: 8px; inline-size: min(250px, calc(100vw - 32px)) }
+#filter-scope { margin-bottom: 8px; overflow-wrap: anywhere }
 label { display: grid; min-width: 0; gap: 3px }
-.toolbar label { flex: 1 1 105px }
 select { width: 100%; text-overflow: ellipsis }
 .status { margin: 6px 0 1px; overflow-wrap: anywhere }
 .status.error { color: var(--orca-destructive) }
 .range { font-size: 11px; margin-bottom: 10px }
-.grid { display: grid; gap: 8px; margin-bottom: 8px; align-items: stretch }
-.kpis { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+#kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px }
 .panel { background: var(--orca-card); color: var(--orca-card-foreground); border: 1px solid var(--orca-border); border-radius: 3px; min-width: 0; padding: 10px }
 .quota { margin-bottom: 12px }
 .quota h2 + p, .quota-account { margin-top: 4px }
@@ -55,10 +58,16 @@ select { width: 100%; text-overflow: ellipsis }
 .quota-window meter { inline-size: min(9rem, 40%); block-size: 10px }
 .quota-window meter::-webkit-meter-bar { background: var(--orca-background); border: 1px solid var(--orca-border) }
 .quota-window meter::-webkit-meter-optimum-value { background: var(--orca-primary) }
-.kpi { display: grid; grid-template-rows: auto 1fr auto; gap: 6px; min-height: 112px }
-.kpi strong { align-self: center; text-align: center; font-size: clamp(19px, 5vw, 34px); font-weight: 600; line-height: 1.15; overflow-wrap: anywhere }
-.kpi p { text-align: center; font-size: 10px }
-.three { grid-template-columns: minmax(0, 1fr) }
+.kpi { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; column-gap: 6px; padding: 5px 8px }
+.kpi strong { font-size: 14px; font-weight: 650; overflow-wrap: anywhere }
+.kpi p { flex-basis: 100%; font-size: 10px; overflow-wrap: anywhere }
+#chart-details { margin-top: 12px }
+#breakdown-title { margin-bottom: 4px }
+.chart-group { border-top: 1px solid var(--orca-border) }
+.chart-group:last-child { border-bottom: 1px solid var(--orca-border) }
+.chart-group > summary { width: auto; padding: 7px 4px; font-weight: 600 }
+.chart-group > summary:hover { background: var(--orca-accent); color: var(--orca-accent-foreground) }
+.detail-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0 0 8px }
 .donut { width: min(112px, 100%); aspect-ratio: 1; position: relative; margin: 12px auto 6px }
 .donut svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg) }
 .donut-center { position: absolute; inset: 0; display: grid; align-content: center; text-align: center; font-weight: 650; font-size: 19px; pointer-events: none }
@@ -67,7 +76,6 @@ select { width: 100%; text-overflow: ellipsis }
 .legend button { border-color: transparent; background: transparent; color: inherit; min-height: 28px; padding: 2px 5px; font-size: 11px; max-width: 100%; overflow-wrap: anywhere; text-align: left }
 .legend button[aria-pressed="true"] { border-color: var(--orca-ring); background: var(--orca-accent); color: var(--orca-accent-foreground) }
 .swatch { display: inline-block; width: 8px; height: 8px; background: var(--swatch); margin-inline-end: 4px }
-.two { grid-template-columns: minmax(0, 1fr) }
 .plot { display: grid; grid-template-columns: 4em minmax(0, 1fr); gap: 5px; margin-top: 12px }
 .axis { font-size: 10px }
 .y-axis { height: 132px; display: flex; align-items: end; flex-direction: column; justify-content: space-between; text-align: right }
@@ -86,6 +94,6 @@ summary { cursor: pointer; width: fit-content }
 .coverage { margin-top: 12px; max-width: 72ch }
 .coverage ul { padding-inline-start: 16px }
 .coverage li + li { margin-top: 4px }
-@media (max-width: 270px) { .dashboard { padding: 8px } .kpis { grid-template-columns: minmax(0, 1fr) } }
-@media (min-width: 640px) { .dashboard { padding: 16px } .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)) } .three { grid-template-columns: repeat(3, minmax(0, 1fr)) } .two { grid-template-columns: repeat(2, minmax(0, 1fr)) } .kpi { min-height: 130px } }
+@media (max-width: 270px) { .dashboard { padding: 8px } #kpis { grid-template-columns: minmax(0, 1fr) } }
+@media (min-width: 640px) { .dashboard { padding: 16px } #kpis { grid-template-columns: repeat(4, minmax(0, 1fr)) } .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) } .detail-grid > :only-child { grid-column: 1 / -1 } }
 @media (min-width: 880px) { .x-axis span:nth-child(even) { display: inline } }

@@ -10,8 +10,16 @@
 <body>
   <main class="dashboard">
     <header>
-      <div><h1>Usage overview</h1><p class="subtitle">OMP &amp; Pi · Local usage history</p></div>
-      <div class="actions"><label class="language"><span data-copy="language">Dashboard language</span><select id="language" disabled><option value="en">English</option><option value="ru">Русский</option></select></label><button id="refresh" type="button" data-copy="refresh">Refresh</button></div>
+      <h1>Usage overview</h1>
+      <div class="actions">
+        <button id="refresh" type="button" data-copy="refresh">Refresh</button>
+        <details id="panel-settings" class="menu">
+          <summary class="menu-trigger" data-copy="settings">Settings</summary>
+          <div class="panel menu-fields">
+            <label><span data-copy="language">Dashboard language</span><select id="language" disabled><option value="en">English</option><option value="ru">Русский</option></select></label>
+          </div>
+        </details>
+      </div>
     </header>
     <section id="quota" class="panel quota" aria-labelledby="quota-title" hidden>
       <h2 id="quota-title" data-copy="quotaTitle">Usage limits</h2>
@@ -22,13 +30,29 @@
       <div id="periods" role="group" aria-label="Period">
         <button type="button" data-period="1h" data-copy="hour" aria-pressed="false">1 hour</button><button type="button" data-period="24h" data-copy="day" aria-pressed="true">24 hours</button><button type="button" data-period="7d" data-copy="week" aria-pressed="false">7 days</button><button type="button" data-period="30d" data-copy="month" aria-pressed="false">30 days</button>
       </div>
-      <label><span data-copy="workspace">Workspace</span><select id="workspace" disabled></select></label>
-      <label><span data-copy="provider">Provider</span><select id="provider" disabled></select></label>
-      <label><span data-copy="model">Model</span><select id="model" disabled></select></label>
+      <details id="filters" class="menu">
+        <summary class="menu-trigger" data-copy="filters">Filters</summary>
+        <div class="panel menu-fields">
+          <label><span data-copy="workspace">Workspace</span><select id="workspace" disabled></select></label>
+          <label><span data-copy="provider">Provider</span><select id="provider" disabled></select></label>
+          <label><span data-copy="model">Model</span><select id="model" disabled></select></label>
+        </div>
+      </details>
     </div>
+    <p id="filter-scope" class="muted" hidden></p>
+    <div id="kpis"></div>
     <p id="status" class="status" role="status">Loading local usage…</p>
     <p id="range" class="range"></p>
-    <div id="charts"></div>
+    <div id="charts">
+      <div id="overview-chart"></div>
+      <section id="chart-details" aria-labelledby="breakdown-title" hidden>
+        <h2 id="breakdown-title" data-copy="breakdown">Detailed statistics</h2>
+        <details id="model-details" class="chart-group"><summary data-copy="modelDetails">Tokens and models</summary><div class="detail-grid"></div></details>
+        <details id="cost-details" class="chart-group"><summary data-copy="cost">Cost</summary><div class="detail-grid"></div></details>
+        <details id="cache-details" class="chart-group"><summary data-copy="cache">Cache efficiency</summary><div class="detail-grid"></div></details>
+        <details id="tool-details" class="chart-group"><summary data-copy="tools">Tool calls</summary><div class="detail-grid"></div></details>
+      </section>
+    </div>
     <details id="coverage" class="coverage" hidden><summary data-copy="coverage">Measurement coverage</summary><ul></ul></details>
   </main>
 </body>
