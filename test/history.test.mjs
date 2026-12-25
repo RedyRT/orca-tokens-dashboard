@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { appendFile, copyFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import fs, { appendFile, copyFile, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -110,4 +111,54 @@ test('replacing an assistant message removes its old tool calls', async t => {
   ]), reply('same', epoch - 240000, usage, [{ type: 'toolCall', id: 'new', name: 'edit' }])))
   const data = await snapshot(history)
   assert.deepEqual(data.toolFrequency.map(({ label, total }) => [label, total]), [['edit', 1]])
+})
+
+async function withAccessDenied(method, path, check) {
+  const original = fs[method]
+  fs[method] = async (target, ...args) => {
+    if (target === path) throw Object.assign(Error('Test directory unavailable'), { code: 'EACCES' })
+    return original(target, ...args)
+  }
+  syncBuiltinESMExports()
+  try { await check() }
+  finally {
+    fs[method] = original
+    syncBuiltinESMExports()
+  }
+}
+
+test('a failed directory listing preserves that subtree without keeping known deletions', async t => {
+  const { root, path, history } = await fixture(t)
+  const nested = join(root, 'nested')
+  const nestedJournal = join(nested, 'session.jsonl')
+  await mkdir(nested)
+  await writeFile(path, lines(header, reply('sibling', epoch - 2000)))
+  await writeFile(nestedJournal, lines({ ...header, id: 'nested' }, reply('cached', epoch - 1000)))
+  assert.equal((await snapshot(history)).totals.tokens, 240)
+
+  await withAccessDenied('readdir', nested, async () => {
+    await rm(path)
+    const data = await snapshot(history, { refresh: true })
+    assert.equal(data.totals.tokens, 120)
+    assert.equal(data.issues.unavailable, 1)
+  })
+  await writeFile(nestedJournal, lines({ ...header, id: 'nested' }, reply('fresh', epoch - 1000, { ...usage, input: 600 })))
+  const recovered = await snapshot(history)
+  assert.equal(recovered.totals.tokens, 680)
+  assert.equal(recovered.issues.unavailable, 0)
+})
+
+test('temporary root access failure does not invalidate cached history', async t => {
+  const { root, path, history } = await fixture(t)
+  await writeFile(path, lines(header, reply('cached', epoch - 1000)))
+  assert.equal((await snapshot(history)).totals.tokens, 120)
+
+  await withAccessDenied('lstat', root, async () => {
+    const data = await snapshot(history, { refresh: true })
+    assert.equal(data.totals.tokens, 120)
+    assert.equal(data.issues.watchers, 1)
+  })
+  const recovered = await snapshot(history)
+  assert.equal(recovered.totals.tokens, 120)
+  assert.equal(recovered.issues.watchers, 0)
 })

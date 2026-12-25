@@ -8,10 +8,10 @@ const status = $('status')
 const charts = $('charts')
 const modelDetails = $('model-details')
 const chartGroups = [modelDetails, $('cost-details'), $('cache-details'), $('tool-details')]
-const controls = { period: '24h', workspace: '', provider: '', model: '' }
+let controls = { period: '24h', workspace: '', provider: '', model: '' }
 const plotState = new Map()
 const pendingCharts = new Map()
-let snapshot, deadline, inFlight = false, pending = false, force = false, failed = false, closed = false
+let snapshot, deadline, inFlight = false, pending = false, force = false, closed = false
 let l = locale('en')
 let dragging = null, deferred = null
 let quota
@@ -19,8 +19,9 @@ let quota
 function endDrag(event) {
   if (dragging === null || (event.pointerId != null && event.pointerId !== dragging)) return
   dragging = null
-  if (deferred && !failed && !closed) render(deferred)
+  const ready = deferred
   deferred = null
+  if (ready && !closed) render(ready.data, ready.selection)
 }
 
 function chartState(id) {
@@ -59,7 +60,7 @@ function renderGroup(group) {
   pendingCharts.delete(group)
 }
 
-function render(data) {
+function render(data, selection) {
   const { copy, integer, money, compact, full, percent } = l = locale(data.language)
   const languageChanged = document.documentElement.lang !== data.language
   document.documentElement.lang = data.language
@@ -73,9 +74,9 @@ function render(data) {
   filter('model', copy.allModels, data.filters.models)
   const scope = $('filter-scope')
   scope.textContent = [
-    controls.workspace ? copy.workspaceScope(controls.workspace) : copy.allWorkspaces,
-    controls.provider ? copy.providerScope(controls.provider) : copy.allProviders,
-    controls.model ? copy.modelScope(controls.model) : copy.allModels,
+    selection.workspace ? copy.workspaceScope(selection.workspace) : copy.allWorkspaces,
+    selection.provider ? copy.providerScope(selection.provider) : copy.allProviders,
+    selection.model ? copy.modelScope(selection.model) : copy.allModels,
   ].join(' · ')
   scope.hidden = false
   const { totals, issues, buckets, from, to, bucketMs } = data
@@ -150,36 +151,52 @@ function render(data) {
   }
   $('chart-details').hidden = false
   if (focused) [...charts.querySelectorAll('[data-focus-key]')].find(node => node.dataset.focusKey === focused)?.focus({ preventScroll: true })
+  snapshot = data
 }
 
-async function refresh(explicit = false) {
+function select(id, value) {
+  controls = { ...controls, [id]: value }
+  deferred = null
+  void refresh()
+}
+
+async function refresh(explicit = false, retry = false) {
   if (closed) return
   pending = true
   force ||= explicit
   if (inFlight) return
   inFlight = true
   clearTimeout(deadline)
+  let nextAt, failed
   try {
     while (pending && !closed) {
       pending = false
-      const input = { ...controls, refresh: force }
+      const selection = controls
+      const input = { ...selection, refresh: force }
       force = false
       try {
         const data = await host.plugin.request('history.snapshot', input, { timeoutMs: 120000 })
-        if (closed) return
-        if (input.period !== controls.period || input.workspace !== controls.workspace || input.provider !== controls.provider || input.model !== controls.model) continue
-        snapshot = data
+        if (closed || selection !== controls) continue
+        if (dragging === null) render(data, selection)
+        else deferred = { data, selection }
+        nextAt = data.nextAt
         failed = false
-        if (dragging === null) render(data)
-        else deferred = data
       } catch {
+        if (closed || selection !== controls) continue
+        deferred = null
         failed = true
         setStatus(`${l.copy.error}${snapshot ? ` ${l.copy.stale}` : ''}`, true)
-      } finally { $('language').disabled = !snapshot }
+      } finally {
+        if (pending) retry = false
+      }
     }
   } finally { inFlight = false }
-  if (!failed && snapshot?.nextAt !== null && snapshot?.nextAt !== undefined) {
-    deadline = setTimeout(refresh, Math.max(1, Math.min(2_147_483_647, snapshot.nextAt - Date.now())))
+  if (closed) return
+  $('language').disabled = !snapshot
+  if (failed) {
+    if (!retry) deadline = setTimeout(() => void refresh(false, true), 30_000)
+  } else if (nextAt != null) {
+    deadline = setTimeout(refresh, Math.max(1, Math.min(2_147_483_647, nextAt - Date.now())))
   }
 }
 
@@ -196,15 +213,20 @@ if (!host) {
       menu.open = false
       menu.querySelector('summary').focus()
     })
-    document.addEventListener('click', event => {
+    const closeOutside = event => {
       if (menu.open && !menu.contains(event.target)) menu.open = false
-    })
+    }
+    document.addEventListener('click', closeOutside)
+    document.addEventListener('focusin', closeOutside)
   }
   charts.addEventListener('pointerdown', event => {
-    if (event.target.matches('input[type="range"]')) dragging = event.pointerId
+    if (dragging === null && event.isPrimary && event.button === 0 && event.target.matches('input[type="range"]')) {
+      dragging = event.pointerId
+    }
   })
   window.addEventListener('pointerup', endDrag)
   window.addEventListener('pointercancel', endDrag)
+  window.addEventListener('lostpointercapture', endDrag, true)
   window.addEventListener('blur', endDrag)
   $('refresh').addEventListener('click', () => { void refresh(true); void quota.refresh() })
   $('language').addEventListener('change', async event => {
@@ -219,14 +241,13 @@ if (!host) {
     } finally { select.disabled = !snapshot }
   })
   for (const id of ['workspace', 'provider', 'model']) {
-    $(id).addEventListener('change', event => { controls[id] = event.currentTarget.value; void refresh() })
+    $(id).addEventListener('change', event => select(id, event.currentTarget.value))
   }
   $('periods').addEventListener('click', event => {
     const button = event.target.closest('button[data-period]')
     if (!button || controls.period === button.dataset.period) return
-    controls.period = button.dataset.period
     for (const option of $('periods').children) option.setAttribute('aria-pressed', String(option === button))
-    void refresh()
+    select('period', button.dataset.period)
   })
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refresh() })
   window.addEventListener('pagehide', () => { closed = true; clearTimeout(deadline); subscription.dispose() }, { once: true })

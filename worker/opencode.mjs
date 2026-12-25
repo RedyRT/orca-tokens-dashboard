@@ -191,15 +191,13 @@ function ingestRow(state, row, auxiliary, legacy) {
     return
   }
   state.badRows.delete(entryKey)
-  if (legacy && state.legacySessions.has(session) && state.legacySessions.get(session) === null) {
-    const cwd = pathText(row.cwd)
-    if (cwd) state.legacySessions.set(session, cwd)
-  }
   const provider = text(row.provider), name = text(row.model_id)
   const model = provider && name ? `${provider}/${name}` : null
-  setEntry(state, mapName, groupName, key, session, {
+  const entry = {
     id, session, at, provider, model, auxiliary, input: inclusive, cached: cacheRead, output: totalOutput, tokens, cost,
-  })
+  }
+  if (legacy) entry.cwd = pathText(row.cwd)
+  setEntry(state, mapName, groupName, key, session, entry)
 }
 
 function applyPlan(state, plan) {
@@ -242,7 +240,10 @@ function applyPlan(state, plan) {
       state.badRows.delete(key)
       let map = state.v2Parts.get(messageId)
       if (!map) state.v2Parts.set(messageId, map = new Map())
-      map.set(call, { name, status: outcome(row.status) })
+      const position = row.ordinal ?? call
+      // Replace the row at this position even if OpenCode changed its call ID.
+      map.delete(position)
+      map.set(position, { call, name, status: outcome(row.status) })
       const session = state.v2MessageSession.get(messageId)
       if (session) state.dirty.add(session)
     }
@@ -263,10 +264,6 @@ function applyPlan(state, plan) {
       const id = text(row.id), session = text(row.session_id)
       if (id && session) state.legacyMessageSession.set(id, session)
       ingestRow(state, row, false, true)
-    }
-    // Sessions whose folder was learned from a message path when the session row has none.
-    for (const [id, directory] of state.legacySessions) {
-      if (!oldDirectories.has(id) || oldDirectories.get(id) !== directory) state.dirty.add(id)
     }
     for (const row of plan.legacyParts) {
       const key = `legacypart:${row.part_id ?? ''}:${row.message_id ?? ''}`
@@ -289,20 +286,26 @@ function buildSession(state, session, workspace) {
   const useV2 = Boolean(v2Group?.size)
   const group = useV2 ? v2Group : state.legacyGroups.get(session)
   const entries = useV2 ? state.v2Entries : state.legacyEntries
-  const inlineTools = useV2 ? state.v2Inline : null
-  const partTools = useV2 ? state.v2Parts : state.legacyParts
   const usage = new Map(), results = new Map()
   for (const key of group ?? []) {
     const entry = entries.get(key)
     if (!entry) continue
-    const merged = new Map()
-    for (const [call, tool] of inlineTools?.get(entry.id) ?? []) merged.set(call, { name: tool.name, status: tool.status })
-    for (const [call, tool] of partTools.get(entry.id) ?? []) {
-      const previous = merged.get(call)
-      merged.set(call, { name: tool.name, status: tool.status ?? previous?.status ?? null })
+    let calls
+    if (useV2) {
+      const inline = state.v2Inline.get(entry.id)
+      const parts = state.v2Parts.get(entry.id)
+      calls = inline
+      if (parts) {
+        calls = new Map(inline)
+        for (const { call, name, status } of parts.values()) {
+          calls.set(call, { name, status: status ?? inline?.get(call)?.status ?? null })
+        }
+      }
+    } else {
+      calls = state.legacyParts.get(entry.id)
     }
     const tools = []
-    for (const [id, tool] of merged) {
+    for (const [id, tool] of calls ?? []) {
       tools.push({ id, name: tool.name })
       if (tool.status) results.set(id, tool.status)
     }
@@ -326,7 +329,15 @@ function emit(source, path, state, previous) {
   for (const id of sessions.keys()) if (!state.cache.has(id)) state.dirty.add(id)
   for (const id of state.dirty) {
     if (!sessions.has(id)) continue
-    const file = buildSession(state, id, sessions.get(id))
+    let workspace = sessions.get(id)
+    if (workspace === null && !state.v2Sessions.has(id)) {
+      // Incremental reads omit older messages that may still supply the cwd.
+      for (const key of state.legacyGroups.get(id) ?? []) {
+        workspace = state.legacyEntries.get(key).cwd
+        if (workspace !== null) break
+      }
+    }
+    const file = buildSession(state, id, workspace)
     state.cache.set(id, file)
     source.files.set(`${path}#${id}`, file)
   }
@@ -371,11 +382,14 @@ async function syncDatabase(source, path, force) {
   try {
     db = new DatabaseSync(path, { readOnly: true })
     db.exec('PRAGMA busy_timeout = 2000')
+    // Schema and rows must share a snapshot before combining their watermarks.
+    db.exec('BEGIN')
     const schema = inspect(db)
     const full = force || !previous || previous.identity !== identity || previous.schemaKey !== schema.schemaKey ||
       (previous.size > 0 && info.size < previous.size) || (schema.hasLegacy && !schema.legacyIncremental)
     const state = full ? fresh() : previous
     const plan = queryDatabase(db, state, full, schema)
+    db.exec('COMMIT')
     state.identity = identity
     state.schemaKey = schema.schemaKey
     state.signature = signature
@@ -394,27 +408,23 @@ async function syncDatabase(source, path, force) {
 
 export async function syncOpencode(source, force) {
   source.errors.clear()
-  const paths = []
   if (source.database) {
-    try {
-      const info = await stat(source.database)
-      if (info.isFile()) paths.push(source.database)
-    } catch (error) {
-      if (absent(error)) clearDatabase(source, source.database)
-      else source.errors.add(source.database)
-    }
-  } else {
-    let entries = []
-    try { entries = await readdir(source.path, { withFileTypes: true }) }
-    catch (error) { if (!absent(error)) source.errors.add(source.path) }
-    for (const entry of entries) {
-      if (entry.isFile() && databases.test(entry.name)) paths.push(join(source.path, entry.name))
-    }
-    paths.sort((a, b) => {
-      const rank = value => value.toLowerCase().endsWith('opencode.db') ? 0 : 1
-      return rank(a) - rank(b) || a.localeCompare(b)
-    })
+    await syncDatabase(source, source.database, force)
+    return
   }
+  let entries = []
+  try { entries = await readdir(source.path, { withFileTypes: true }) }
+  catch (error) {
+    if (!absent(error)) { source.errors.add(source.path); return }
+  }
+  const paths = []
+  for (const entry of entries) {
+    if (entry.isFile() && databases.test(entry.name)) paths.push(join(source.path, entry.name))
+  }
+  paths.sort((a, b) => {
+    const rank = value => value.toLowerCase().endsWith('opencode.db') ? 0 : 1
+    return rank(a) - rank(b) || a.localeCompare(b)
+  })
   const present = new Set(paths)
   for (const path of [...source.store.keys()]) if (!present.has(path)) clearDatabase(source, path)
   for (const path of paths) await syncDatabase(source, path, force)

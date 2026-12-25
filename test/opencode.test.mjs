@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import fs, { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -24,10 +25,11 @@ function legacySchema(db) {
   `)
 }
 
-async function fixture(t, roots = []) {
+async function fixture(t, databaseName) {
   const { History } = await import('../worker/history.mjs')
   const root = await mkdtemp(join(tmpdir(), 'orca-opencode-test-'))
-  const history = new History(roots.length ? roots : [{ agent: 'opencode', kind: 'opencode', path: root }])
+  const database = databaseName ? join(root, databaseName) : undefined
+  const history = new History([{ agent: 'opencode', kind: 'opencode', path: root, database }])
   t.after(async () => { await history.close(); await rm(root, { recursive: true, force: true }) })
   return { root, history }
 }
@@ -175,6 +177,152 @@ test('opencode changes update incrementally, full refresh reconciles deletions a
   assert.equal(gone.issues.unavailable, 0)
   assert.equal(gone.issues.journals, 0)
 })
+
+test('opencode reads messages and parts from one snapshot during a concurrent commit', async t => {
+  const { root, history } = await fixture(t)
+  const db = new DatabaseSync(join(root, 'opencode.db'))
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    v2Schema(db)
+    db.exec("INSERT INTO session_v2 VALUES ('s', '/race')")
+    const message = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)')
+    const part = db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    const reply = (id, at, input) => message.run(id, 's', 'assistant', 1, at, at, lines({
+      finish: 'stop', tokens: { input, output: 1, cache: { read: 0, write: 0 } },
+    }))
+    reply('base', epoch - 4000, 10)
+    assert.equal((await snapshot(history)).totals.tokens, 11)
+    db.prepare("UPDATE session_message SET time_updated = ? WHERE id = 'base'").run(epoch - 3000)
+
+    const prepare = DatabaseSync.prototype.prepare
+    let committed = false
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      if (this !== db && !committed && sql.includes('FROM session_part p')) {
+        db.exec('BEGIN')
+        reply('concurrent', epoch - 2000, 20)
+        part.run('base', 's', 0, 'tool', 'new-call', epoch - 1000, epoch - 1000,
+          lines({ name: 'read', state: { status: 'completed' } }))
+        db.exec('COMMIT')
+        committed = true
+      }
+      return prepare.call(this, sql)
+    })
+    const during = await snapshot(history)
+    assert.equal(committed, true)
+    const after = await snapshot(history)
+    assert.equal(after.totals.tokens, 32)
+    assert.equal(after.totals.tools, 1)
+    assert.equal(during.totals.tokens, 11)
+    assert.equal(during.totals.tools, 0)
+  } finally {
+    db.close()
+  }
+})
+
+test('legacy cwd stays available after an unrelated session advances the watermark', async t => {
+  const { root, history } = await fixture(t)
+  const db = new DatabaseSync(join(root, 'opencode.db'))
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    legacySchema(db)
+    db.exec("INSERT INTO session VALUES ('fallback', NULL), ('other', '/other')")
+    const message = db.prepare('INSERT INTO message VALUES (?, ?, ?, ?, ?)')
+    const reply = (id, session, at, cwd) => message.run(id, session, at, at, lines({
+      role: 'assistant', finish: 'stop', path: { cwd }, tokens: { input: 10, output: 1, cache: { read: 0, write: 0 } },
+    }))
+    reply('with-cwd', 'fallback', epoch - 4000, '/from-message')
+    reply('without-cwd', 'fallback', epoch - 3500)
+    reply('unrelated', 'other', epoch - 3000)
+    assert.equal((await snapshot(history, { workspace: '/from-message' })).totals.tokens, 22)
+
+    db.prepare("UPDATE message SET time_updated = ? WHERE id = 'unrelated'").run(epoch - 2000)
+    assert.equal((await snapshot(history, { workspace: '/from-message' })).totals.tokens, 22)
+
+    db.exec("UPDATE session SET directory = '/authoritative' WHERE id = 'fallback'")
+    assert.deepEqual((await snapshot(history)).filters.workspaces, ['/authoritative', '/other'])
+    db.exec("UPDATE session SET directory = NULL WHERE id = 'fallback'")
+    assert.deepEqual((await snapshot(history)).filters.workspaces, ['/from-message', '/other'])
+
+    db.exec("DELETE FROM message WHERE id = 'with-cwd'")
+    const reconciled = await snapshot(history, { refresh: true })
+    assert.deepEqual(reconciled.filters.workspaces, ['/other'])
+    assert.equal(reconciled.totals.tokens, 22)
+  } finally {
+    db.close()
+  }
+})
+
+test('a split tool changing call IDs replaces the previous call at that ordinal', async t => {
+  const { root, history } = await fixture(t)
+  const db = new DatabaseSync(join(root, 'opencode.db'))
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0')
+    v2Schema(db)
+    db.exec("INSERT INTO session_v2 VALUES ('s', '/tools')")
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('m', 's', 'assistant', 1,
+      epoch - 4000, epoch - 4000, lines({ finish: 'tool-calls', content: [
+        { type: 'tool', id: 'merged-call', name: 'inline-name', state: { status: 'completed' } },
+      ] }))
+    const part = db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    part.run('m', 's', 0, 'tool', 'old-call', epoch - 4000, epoch - 3000,
+      lines({ name: 'old-name', state: { status: 'completed' } }))
+    part.run('m', 's', 1, 'tool', 'merged-call', epoch - 4000, epoch - 3000,
+      lines({ name: 'split-name', state: { status: 'running' } }))
+    const before = await snapshot(history)
+    assert.equal(before.totals.tools, 2)
+    assert.equal(before.totals.success, 2)
+
+    db.prepare("UPDATE session_part SET call_id = 'new-call', time_updated = ?, data = ? WHERE ordinal = 0")
+      .run(epoch - 2000, lines({ name: 'new-name', state: { status: 'error' } }))
+    const after = await snapshot(history)
+    assert.equal(after.totals.tools, 2)
+    assert.equal(after.totals.success, 1)
+    assert.equal(after.totals.failed, 1)
+    assert.deepEqual(after.toolFrequency.map(tool => tool.label).sort(), ['new-name', 'split-name'])
+  } finally {
+    db.close()
+  }
+})
+
+for (const [method, databaseName] of [['readdir', undefined], ['stat', 'custom.db']]) {
+  test(`opencode preserves cached data on ${method} errors but removes it on ENOENT`, async t => {
+    const { root, history } = await fixture(t, databaseName)
+    const path = join(root, databaseName ?? 'opencode.db')
+    const db = new DatabaseSync(path)
+    v2Schema(db)
+    db.exec("INSERT INTO session_v2 VALUES ('s', '/cached')")
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('m', 's', 'assistant', 1,
+      epoch - 4000, epoch - 4000, lines({ finish: 'stop', tokens: { input: 10, output: 1, cache: { read: 0, write: 0 } } }))
+    db.close()
+    assert.equal((await snapshot(history)).totals.tokens, 11)
+
+    // Simulate platform-independent lookup failures only at this source boundary.
+    const real = fs[method]
+    const target = method === 'readdir' ? root : path
+    let code = 'EACCES'
+    t.mock.method(fs, method, async (name, ...args) => {
+      if (name === target && code) throw Object.assign(new Error(code), { code })
+      return real(name, ...args)
+    })
+    syncBuiltinESMExports()
+    try {
+      const unavailable = await snapshot(history)
+      assert.equal(unavailable.issues.unavailable, 1)
+      assert.equal(unavailable.totals.tokens, 11)
+      code = null
+      const recovered = await snapshot(history)
+      assert.equal(recovered.issues.unavailable, 0)
+      assert.equal(recovered.totals.tokens, 11)
+      code = 'ENOENT'
+      const missing = await snapshot(history)
+      assert.equal(missing.issues.unavailable, 0)
+      assert.equal(missing.totals.sessions, 0)
+    } finally {
+      t.mock.restoreAll()
+      syncBuiltinESMExports()
+    }
+  })
+}
 
 test('a missing opencode folder is not an error and other roots still work', async t => {
   const base = await mkdtemp(join(tmpdir(), 'orca-opencode-missing-'))
